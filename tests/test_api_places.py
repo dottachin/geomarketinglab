@@ -81,18 +81,18 @@ class _Con:
 
 
 def test_label_cols_selects_existing_columns():
-    from geomlab.tools import core
+    from geomlab.data.load import queries
 
     con = _Con({"neighbourhood", "landmark"})
-    assert core._label_cols(con) == "c.neighbourhood, c.landmark"
+    assert queries._name_select(queries._present_name_columns(con)) == "c.neighbourhood, c.landmark"
     assert con.params == {"cols": ["neighbourhood", "landmark"]}
 
 
 def test_label_cols_falls_back_to_nulls_on_an_older_schema():
-    from geomlab.tools import core
+    from geomlab.data.load import queries
 
-    assert core._label_cols(_Con(set())) == "NULL::text AS neighbourhood, NULL::text AS landmark"
-    assert core._label_cols(_Con({"neighbourhood"}), cols=("neighbourhood",)) == "c.neighbourhood"
+    assert queries._name_select(set()) == "NULL::text AS neighbourhood, NULL::text AS landmark"
+    assert queries._name_select({"neighbourhood"}, cols=("neighbourhood",)) == "c.neighbourhood"
 
 
 def test_prompt_names_places_by_neighbourhood_and_landmark(env):

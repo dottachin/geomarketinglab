@@ -14,11 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
-from sqlalchemy import text
 
+from geomlab.data.load import documents
 from geomlab.genai.embeddings import get_embedder
 from geomlab.logging import get_logger
-from geomlab.serving.db import engine
 from geomlab.settings import get_settings
 
 log = get_logger(__name__)
@@ -106,27 +105,19 @@ def index_corpus(corpus_dir: Path | None = None, force: bool = False) -> dict:
     files = sorted(p for p in corpus_dir.rglob("*") if p.suffix.lower() in SUFFIXES and p.name != "README.md")
     stats = {"indexed": 0, "unchanged": 0, "removed": 0, "chunks": 0}
     seen = set()
-    with engine().begin() as con:
-        known = dict(con.execute(text("SELECT doc_id, sha256 FROM rag.documents")).all())
-        for path in files:
-            doc, chunks = load_document(path)
-            seen.add(doc["doc_id"])
-            if not force and known.get(doc["doc_id"]) == doc["sha256"]:
-                stats["unchanged"] += 1
-                continue
-            vecs = emb.embed([f"{c.section or ''}\n{c.content}" for c in chunks])
-            con.execute(text("DELETE FROM rag.documents WHERE doc_id = :d"), {"d": doc["doc_id"]})
-            con.execute(text("""INSERT INTO rag.documents (doc_id, title, source_path, sha256, doc_type, city, year, lang, n_pages)
-                VALUES (:doc_id, :title, :source_path, :sha256, :doc_type, :city, :year, :lang, :n_pages)"""), doc)
-            if chunks:
-                con.execute(text("""INSERT INTO rag.chunks (doc_id, page, section, content, embedding)
-                    VALUES (:d, :p, :s, :c, CAST(:e AS vector))"""),
-                    [{"d": doc["doc_id"], "p": c.page, "s": c.section, "c": c.content,
-                      "e": "[" + ",".join(f"{x:.6f}" for x in v) + "]"} for c, v in zip(chunks, vecs, strict=True)])
-            stats["indexed"] += 1
-            stats["chunks"] += len(chunks)
-            log.info("indexed doc=%s chunks=%d", doc["doc_id"], len(chunks))
-        for gone in set(known) - seen:
-            con.execute(text("DELETE FROM rag.documents WHERE doc_id = :d"), {"d": gone})
-            stats["removed"] += 1
+    known = documents.known_documents()
+    for path in files:
+        doc, chunks = load_document(path)
+        seen.add(doc["doc_id"])
+        if not force and known.get(doc["doc_id"]) == doc["sha256"]:
+            stats["unchanged"] += 1
+            continue
+        vecs = emb.embed([f"{c.section or ''}\n{c.content}" for c in chunks])
+        documents.replace_document(doc, [{"page": c.page, "section": c.section, "content": c.content} for c in chunks], vecs)
+        stats["indexed"] += 1
+        stats["chunks"] += len(chunks)
+        log.info("indexed doc=%s chunks=%d", doc["doc_id"], len(chunks))
+    for gone in set(known) - seen:
+        documents.delete_document(gone)
+        stats["removed"] += 1
     return stats

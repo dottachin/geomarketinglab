@@ -75,7 +75,7 @@ geomlab-mcp = "geomlab.mcp_server:main"
 include = ["geomlab*"]
 
 [tool.setuptools.package-data]
-geomlab = ["serving/*.sql"]
+geomlab = ["data/load/*.sql"]
 
 [tool.ruff]
 line-length = 100

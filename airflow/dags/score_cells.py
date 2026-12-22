@@ -15,13 +15,13 @@ def score_cells():
         import mlflow
         import pandas as pd
 
-        from geomlab.lakehouse import get_lake
+        from geomlab.data import storage
         from geomlab.ml.monitoring import drift_report
         from geomlab.ml.train import load_champion
 
         bundle = load_champion()
         ref = pd.DataFrame(bundle.metadata["training_feature_sample"])
-        rep = drift_report(ref, get_lake().read("gold", "cell_features", columns=list(ref.columns)))
+        rep = drift_report(ref, storage.read("cell_features", columns=list(ref.columns)))
         with mlflow.start_run(run_id=bundle.metadata["parent_run_id"]):
             mlflow.log_metric("drift_max_psi", float(rep["psi"].max()))
             mlflow.log_metric("drift_n_alerts", int(rep["alert"].sum()))

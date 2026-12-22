@@ -4,8 +4,8 @@ roads + junction street counts, buildings, land use, node/outline duplicates rem
 import geopandas as gpd
 from shapely.geometry import box
 
-from geomlab.features import osm_silver
-from geomlab.ingestion import osm as osm_ingest
+from geomlab.data.clean import osm as osm_clean
+from geomlab.data.extract import osm as osm_extract
 
 OSM = """<?xml version='1.0' encoding='UTF-8'?>
 <osm version="0.6">
@@ -37,27 +37,25 @@ OSM = """<?xml version='1.0' encoding='UTF-8'?>
 
 
 def test_osm_silver_parses_and_classifies(env, monkeypatch):
-    from geomlab.lakehouse import get_lake
+    from geomlab.data import storage
 
     path = env / "tiny.osm"
-    path.write_text(OSM)
-    lake = get_lake()
-    lake.write("silver", "city_boundary",
-               gpd.GeoDataFrame({"city": ["testville"]}, geometry=[box(-7.60, 33.56, -7.57, 33.60)], crs=4326))
-    monkeypatch.setattr(osm_ingest, "ensure_working_copy", lambda lake=None: path)
+    path.write_text(OSM, encoding="utf-8")
+    storage.write("city_boundary", gpd.GeoDataFrame(geometry=[box(-7.60, 33.56, -7.57, 33.60)], crs=4326), "testville")
+    monkeypatch.setattr(osm_extract, "ensure_working_copy", lambda: path)
 
-    counts = osm_silver.run(["testville"], lake)
-    poi = lake.read("silver", "poi")
+    counts = osm_clean.run(["testville"])
+    poi = storage.read("poi")
     cats = dict(zip(poi["category"], poi["role"], strict=True))
     assert cats == {"pharmacy": "business", "school": "attractor", "bus_stop": "attractor", "bakery": "business"}
     assert counts["testville"] == 4  # bakery node + bakery outline deduplicated, Paris café outside the bbox
-    nodes = lake.read("silver", "road_nodes").set_index("node_id")
+    nodes = storage.read("road_nodes").set_index("node_id")
     assert nodes.loc[2, "street_count"] == 3  # end of the primary + middle of the residential way → junction
-    assert set(lake.read("silver", "roads")["road_class"]) == {"primary", "local"}
-    assert len(lake.read("silver", "buildings")) == 1
-    assert lake.read("silver", "buildings")["footprint_m2"].iloc[0] > 300
-    assert list(lake.read("silver", "landuse")["landuse_class"]) == ["residential"]
-    places = lake.read("silver", "places").set_index("osm_id")
+    assert set(storage.read("roads")["road_class"]) == {"primary", "local"}
+    assert len(storage.read("buildings")) == 1
+    assert storage.read("buildings")["footprint_m2"].iloc[0] > 300
+    assert list(storage.read("landuse")["landuse_class"]) == ["residential"]
+    places = storage.read("places").set_index("osm_id")
     assert places["name"].to_dict() == {"n30": "Guéliz", "n31": "Douar Hajja"}  # city, unnamed, outside: dropped
     assert places.loc["n31", "place"] == "suburb"
     ph = poi[poi["category"] == "pharmacy"].iloc[0]

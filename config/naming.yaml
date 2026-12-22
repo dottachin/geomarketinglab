@@ -19,11 +19,15 @@ landmark:
   radius_m: 400
   bonus_m:
     mall: 250
+    cultural: 250
     train_station: 250
     university: 200
     hospital: 200
     tram_stop: 150
     market: 150
+    hotel: 100
+    park: 100
+    government: 100
     clinic: 50
     mosque: 50
     school: 0

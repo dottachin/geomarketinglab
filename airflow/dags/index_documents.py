@@ -11,8 +11,8 @@ from airflow.sdk import dag, task
 def index_documents():
     @task(outlets=[DOCS])
     def index() -> dict:
+        from geomlab.data.load.sql import init_schema
         from geomlab.genai.indexing import index_corpus
-        from geomlab.serving.db import init_schema
 
         init_schema()
         return index_corpus()

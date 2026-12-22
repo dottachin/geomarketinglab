@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 from shapely.geometry import Point
 
-from geomlab.features.naming import clean_name, name_cells, pick_landmark, pick_neighbourhood
+from geomlab.data.clean.names import clean_name, name_cells, pick_landmark, pick_neighbourhood
 
 EPSG = 32629
 LON, LAT = -7.6, 33.58
@@ -110,7 +110,7 @@ def _grid():
 
 @pytest.fixture()
 def captured(monkeypatch):
-    from geomlab.serving import db
+    from geomlab.data.load import sql as db
 
     seen = {}
 
@@ -124,12 +124,12 @@ def captured(monkeypatch):
             yield _Con()
 
     monkeypatch.setattr(db, "engine", lambda role="owner": _Engine())
-    monkeypatch.setattr(db, "_copy_geo", lambda con, gdf, staging, cols: seen.update(frame=gdf[cols].copy()))
+    monkeypatch.setattr(db, "_stage_geo", lambda con, gdf, staging, cols: seen.update(frame=gdf[cols].copy()))
     return seen
 
 
 def test_load_cells_without_cell_names_gives_nulls(captured):
-    from geomlab.serving import db
+    from geomlab.data.load import sql as db
 
     db.load_cells(_grid())
     frame = captured["frame"]
@@ -138,7 +138,7 @@ def test_load_cells_without_cell_names_gives_nulls(captured):
 
 
 def test_load_cells_joins_partial_cell_names(captured):
-    from geomlab.serving import db
+    from geomlab.data.load import sql as db
 
     names = pd.DataFrame({"city": ["x"], "h3_id": ["b"], "neighbourhood": ["Guéliz"], "landmark": [pd.NA],
                           "landmark_m": [float("nan")]}).astype({"landmark": "string"})

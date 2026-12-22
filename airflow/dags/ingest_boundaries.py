@@ -11,16 +11,16 @@ from airflow.sdk import dag, task
 def ingest_boundaries():
     @task
     def fetch() -> dict:
-        from geomlab.ingestion import boundaries
+        from geomlab.data.extract import boundaries
 
-        return boundaries.ingest(cities())
+        return boundaries.run(cities())
 
     @task(outlets=[GRID])
     def build_grid(status: dict) -> None:
-        from geomlab.features import grid
-        from geomlab.lakehouse import get_lake
+        from geomlab.data import storage
+        from geomlab.data.clean import grid
 
-        changed = [c for c, s in status.items() if s == "changed" or not get_lake().exists("silver", "grid")]
+        changed = [c for c, s in status.items() if s == "changed" or not storage.exists("grid")]
         if not changed:
             raise AirflowSkipException("boundaries unchanged")
         for c in changed:

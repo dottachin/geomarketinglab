@@ -19,7 +19,6 @@ import numpy as np
 import pandas as pd
 
 from geomlab.config import model_config
-from geomlab.lakehouse import Lake, get_lake
 from geomlab.logging import get_logger
 from geomlab.ml.bundle import BundlePyfunc, SuitabilityBundle, fit_calibrators
 from geomlab.ml.data import CellData, load_gold
@@ -72,13 +71,11 @@ def _log_json(obj, name: str) -> None:
         mlflow.log_artifact(str(p))
 
 
-def train(families: list[str] | None = None, cities: list[str] | None = None,
-          lake: Lake | None = None, register: bool = True) -> dict:
-    lake = lake or get_lake()
+def train(families: list[str] | None = None, cities: list[str] | None = None, register: bool = True) -> dict:
     cfg = model_config()
     seed = int(cfg["seed"])
     families = families or list(FAMILIES)
-    cells, rows, gold_versions = load_gold(lake, cities=cities)
+    cells, rows, gold_versions = load_gold(cities=cities)
     if rows.empty:
         raise RuntimeError("gold.training_set is empty — run the feature pipeline first")
     mlflow.set_tracking_uri(get_settings().mlflow_tracking_uri)

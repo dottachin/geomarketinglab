@@ -1,4 +1,4 @@
-"""Silver: human place names for H3 cells (UI labels, never model features).
+"""Clean: human place names for H3 cells (UI labels, never model features).
 
   silver.cell_names  city, h3_id, neighbourhood, landmark, landmark_m
 
@@ -21,7 +21,7 @@ import pandas as pd
 
 from geomlab import geo
 from geomlab.config import get_city, naming_config
-from geomlab.lakehouse import Lake, get_lake
+from geomlab.data import storage
 from geomlab.logging import get_logger
 
 log = get_logger(__name__)
@@ -151,16 +151,15 @@ def name_cells(grid: pd.DataFrame, places: pd.DataFrame, poi: pd.DataFrame, epsg
                        "landmark_m": "float64"})
 
 
-def run(city_slug: str, lake: Lake | None = None) -> int:
-    """Write silver.cell_names for one city (predicate overwrite); return the row count."""
-    lake = lake or get_lake()
-    flt = [("city", "=", city_slug)]
-    grid = lake.read("silver", "grid", filters=flt, columns=["city", "h3_id", "lon", "lat"])
-    places = (lake.read("silver", "places", filters=flt) if lake.exists("silver", "places")
-              else pd.DataFrame(columns=["place", "name", "lon", "lat"]))
-    poi = lake.read("silver", "poi", filters=flt) if lake.exists("silver", "poi") else pd.DataFrame()
+def run(city_slug: str) -> int:
+    """Write silver.cell_names for one city; return the row count."""
+    grid = storage.read("grid", city_slug, columns=["city", "h3_id", "lon", "lat"], geo=False)
+    places = storage.read("places", city_slug, missing_ok=True)
+    if places.empty:
+        places = pd.DataFrame(columns=["place", "name", "lon", "lat"])
+    poi = storage.read("poi", city_slug, missing_ok=True)
     names = name_cells(grid, places, poi, get_city(city_slug).crs_projected)
-    lake.write("silver", "cell_names", names, predicate=f"city = '{city_slug}'")
+    storage.write("cell_names", names, city_slug)
     log.info("cell_names city=%s cells=%d neighbourhood=%d landmark=%d", city_slug, len(names),
              int(names["neighbourhood"].notna().sum()), int(names["landmark"].notna().sum()))
     return len(names)

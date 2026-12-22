@@ -14,8 +14,8 @@ from dataclasses import dataclass, field
 import pandas as pd
 
 from geomlab.config import business_types
-from geomlab.features.dictionary import feature_dictionary
-from geomlab.lakehouse import Lake, get_lake
+from geomlab.data import storage
+from geomlab.data.features.dictionary import feature_dictionary
 from geomlab.logging import get_logger
 
 log = get_logger(__name__)
@@ -52,16 +52,14 @@ def check_null_rates(features: pd.DataFrame, report: QualityReport) -> None:
             (report.warnings if family in ("demand", "economic", "environment") else report.errors).append(msg)
 
 
-def check_geometries(lake: Lake, report: QualityReport) -> None:
-    grid = lake.read_geo("silver", "grid")
+def check_geometries(grid, report: QualityReport) -> None:
     invalid = int((~grid.is_valid).sum())
     report.metrics["invalid_cell_geometries"] = invalid
     if invalid:
         report.errors.append(f"{invalid} invalid hexagon geometries in silver.grid")
 
 
-def check_category_coverage(lake: Lake, report: QualityReport) -> None:
-    poi = lake.read("silver", "poi", columns=["city", "role", "category"])
+def check_category_coverage(poi: pd.DataFrame, report: QualityReport) -> None:
     counts = poi[poi["role"] == "business"].groupby(["city", "category"]).size()
     for city in poi["city"].unique():
         for bt in business_types():
@@ -71,10 +69,10 @@ def check_category_coverage(lake: Lake, report: QualityReport) -> None:
                 report.warnings.append(f"{city}/{bt}: only {n} mapped businesses (weak labels)")
 
 
-def check_row_drift(new: pd.DataFrame, lake: Lake, report: QualityReport) -> None:
-    if not lake.exists("gold", "cell_features"):
+def check_row_drift(new: pd.DataFrame, prev: pd.DataFrame, report: QualityReport) -> None:
+    """``prev``: the ``city`` column of the currently published gold features (may be empty)."""
+    if prev.empty:
         return
-    prev = lake.read("gold", "cell_features", columns=["city"])
     for city, n_new in new.groupby("city").size().items():
         n_old = int((prev["city"] == city).sum())
         if n_old == 0:
@@ -85,13 +83,13 @@ def check_row_drift(new: pd.DataFrame, lake: Lake, report: QualityReport) -> Non
             report.errors.append(f"{city}: cell count changed {n_old} → {n_new} ({drift:.0%})")
 
 
-def run(features: pd.DataFrame, lake: Lake | None = None) -> QualityReport:
-    lake = lake or get_lake()
+def run(features: pd.DataFrame) -> QualityReport:
+    """Check freshly built gold features against silver and the published gold."""
     report = QualityReport()
     check_null_rates(features, report)
-    check_geometries(lake, report)
-    check_category_coverage(lake, report)
-    check_row_drift(features, lake, report)
+    check_geometries(storage.read("grid"), report)
+    check_category_coverage(storage.read("poi", columns=["city", "role", "category"]), report)
+    check_row_drift(features, storage.read("cell_features", columns=["city"], missing_ok=True), report)
     for w in report.warnings:
         log.warning("dq_warning %s", w)
     for e in report.errors:

@@ -11,8 +11,8 @@ from shapely.geometry import LineString, Polygon, box
 
 from geomlab import geo
 from geomlab.config import business_types, poi_taxonomy
-from geomlab.features import grid as grid_mod
-from geomlab.lakehouse import Lake
+from geomlab.data.clean import grid as grid_mod
+from geomlab.data.storage import Lake
 
 CITY = "testville"
 LON0, LAT0 = -7.60, 33.57

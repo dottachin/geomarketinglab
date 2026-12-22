@@ -11,17 +11,17 @@ from airflow.sdk import dag, task
 def ingest_osm():
     @task
     def fetch() -> dict:
-        from geomlab.ingestion import osm
+        from geomlab.data.extract import osm
 
-        return osm.ingest()
+        return osm.run()
 
     @task(outlets=[OSM])
     def to_silver(result: dict) -> dict:
         if result["status"] == "unchanged":
             raise AirflowSkipException(f"OSM sequence {result['sequence']} unchanged")
-        from geomlab.features import osm_silver
+        from geomlab.data.clean import osm
 
-        return osm_silver.run(cities())
+        return osm.run(cities())
 
     to_silver(fetch())
 

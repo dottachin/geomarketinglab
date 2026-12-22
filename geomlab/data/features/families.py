@@ -1,4 +1,4 @@
-"""Silver: spatial aggregation of every source to the H3 grid, one table per feature family
+"""Features: spatial aggregation of every source to the H3 grid, one table per feature family
 (doc §5.2). dbt then joins them, adds spatial context (k-ring averages) and labels in gold.
 
 All distances/areas are computed in the city's projected CRS. Feature functions are pure
@@ -26,7 +26,7 @@ from scipy.spatial import cKDTree
 
 from geomlab import geo
 from geomlab.config import business_types, get_city, poi_taxonomy
-from geomlab.lakehouse import Lake, get_lake
+from geomlab.data import storage
 from geomlab.logging import get_logger
 
 log = get_logger(__name__)
@@ -224,22 +224,17 @@ def competition_table(cents: gpd.GeoDataFrame, poi: pd.DataFrame, pop_cell: pd.S
 
 
 # ----------------------------------------------------------------------------- orchestration
-def run(city_slug: str, lake: Lake | None = None) -> dict[str, int]:
-    lake = lake or get_lake()
+def run(city_slug: str) -> dict[str, int]:
     epsg = get_city(city_slug).crs_projected
-    flt = [("city", "=", city_slug)]
-    grid = lake.read_geo("silver", "grid", filters=flt)
+    grid = storage.read("grid", city_slug)
     cents = centroids(grid)
-    poi = lake.read("silver", "poi", filters=flt)
-    roads = lake.read_geo("silver", "roads", filters=flt)
-    nodes = lake.read("silver", "road_nodes", filters=flt)
-    landuse = lake.read_geo("silver", "landuse", filters=flt)
-    buildings = lake.read("silver", "buildings", filters=flt)
-    if lake.exists("silver", "gee_cells"):
-        gee = lake.read("silver", "gee_cells", filters=flt, columns=["h3_id", "pop_cell"])
-        pop_cell = gee.set_index("h3_id")["pop_cell"]
-    else:
-        pop_cell = pd.Series(np.nan, index=grid["h3_id"])
+    poi = storage.read("poi", city_slug)
+    roads = storage.read("roads", city_slug)
+    nodes = storage.read("road_nodes", city_slug)
+    landuse = storage.read("landuse", city_slug)
+    buildings = storage.read("buildings", city_slug)
+    gee = storage.read("gee_cells", city_slug, columns=["h3_id", "pop_cell"], missing_ok=True)
+    pop_cell = gee.set_index("h3_id")["pop_cell"] if len(gee) else pd.Series(np.nan, index=grid["h3_id"])
 
     tables = {
         "cell_demand": demand_features(cents, pop_cell, epsg),
@@ -249,9 +244,6 @@ def run(city_slug: str, lake: Lake | None = None) -> dict[str, int]:
         "cell_environment": environment_features(grid, cents, landuse, pop_cell, epsg),
         "cell_competition": competition_table(cents, poi, pop_cell, epsg),
     }
-    versions = {}
-    for name, df in tables.items():
-        df["city"] = city_slug
-        versions[name] = lake.write("silver", name, df, predicate=f"city = '{city_slug}'")
+    versions = {name: storage.write(name, df, city_slug) for name, df in tables.items()}
     log.info("families city=%s cells=%d", city_slug, len(grid))
     return versions

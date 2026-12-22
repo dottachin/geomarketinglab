@@ -8,6 +8,8 @@
 #              These ARE model features (counts within 500 m / 1 km rings).
 #
 # Selectors: {key: value} — value "*" matches any value. A list means "any of".
+# Order matters inside a role: specific categories (government) come before catch-alls
+# (office: "*", retail_other: shop=*).
 
 business:
   pharmacy:     [{amenity: pharmacy}, {healthcare: pharmacy}]
@@ -15,18 +17,39 @@ business:
   bakery:       [{shop: bakery}, {shop: pastry}]
   gym:          [{leisure: fitness_centre}, {leisure: sports_centre, sport: fitness}]
   supermarket:  [{shop: supermarket}, {shop: convenience}]
+  restaurant:   [{amenity: restaurant}]
+  fast_food:    [{amenity: fast_food}]
+  hairdresser:  [{shop: hairdresser}, {shop: beauty}]
+  clothes:      [{shop: clothes}, {shop: shoes}, {shop: boutique}]
+  optician:     [{shop: optician}, {healthcare: optometrist}]
+  laundry:      [{shop: laundry}, {shop: dry_cleaning}]
+  mobile_phone: [{shop: mobile_phone}, {shop: electronics}]
+  hardware:     [{shop: hardware}, {shop: doityourself}]
 
 attractor:
   school:        [{amenity: school}, {amenity: kindergarten}]
   university:    [{amenity: university}, {amenity: college}]
+  government:    [{office: government}, {amenity: townhall}, {amenity: courthouse}]
   office:        [{office: "*"}]
   mosque:        [{amenity: place_of_worship, religion: muslim}]
   hospital:      [{amenity: hospital}]
   clinic:        [{amenity: clinic}, {amenity: doctors}, {amenity: dentist}, {healthcare: "*"}]
   market:        [{amenity: marketplace}]
   mall:          [{shop: mall}, {shop: department_store}]
-  restaurant:    [{amenity: restaurant}, {amenity: fast_food}]
   bank:          [{amenity: bank}, {amenity: atm}]
+  post_office:   [{amenity: post_office}]
+  police:        [{amenity: police}]
+  hotel:         [{tourism: hotel}, {tourism: guest_house}, {tourism: hostel}, {tourism: apartment}]
+  cultural:      [{tourism: museum}, {tourism: attraction}, {historic: monument}, {historic: memorial},
+                  {historic: castle}, {amenity: arts_centre}]
+  entertainment: [{amenity: cinema}, {amenity: theatre}]
+  nightlife:     [{amenity: bar}, {amenity: pub}, {amenity: nightclub}]
+  hammam:        [{amenity: public_bath}, {leisure: sauna}]
+  library:       [{amenity: library}]
+  park:          [{leisure: park}, {leisure: garden}]
+  sports:        [{leisure: pitch}, {leisure: stadium}, {leisure: sports_centre}, {leisure: swimming_pool}]
+  beach:         [{natural: beach}]
+  fuel:          [{amenity: fuel}]
   tram_stop:     [{railway: tram_stop}, {public_transport: platform, tram: "yes"}]
   bus_stop:      [{highway: bus_stop}, {public_transport: platform, bus: "yes"}]
   train_station: [{railway: station}]

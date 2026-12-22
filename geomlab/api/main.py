@@ -21,11 +21,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
-from sqlalchemy import text
 
 from geomlab.api.schemas import ChatRequest, SearchRequest, SimulateRequest, StatsRequest
+from geomlab.data.load.sql import ping
 from geomlab.logging import get_logger
-from geomlab.serving.db import engine
 from geomlab.settings import get_settings
 from geomlab.tools import core
 
@@ -64,8 +63,7 @@ async def _not_ready(_: Request, exc: core.NotReadyError):
 @app.get("/health")
 def health() -> dict:
     try:
-        with engine("ro").connect() as con:
-            con.execute(text("select 1"))
+        ping()
         db = "ok"
     except Exception as exc:  # noqa: BLE001
         db = f"unavailable: {type(exc).__name__}"

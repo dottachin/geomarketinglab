@@ -1,4 +1,4 @@
-"""Silver: city boundary, admin units, H3 grid and H3 neighbour table (doc §3.2).
+"""Clean: city boundary, admin units, H3 grid and H3 neighbour table (doc §3.2).
 
 Ported from pfe-old ``src/data/build_grid.py`` (clip to boundary, drop slivers, district
 assignment), now reading the boundaries from bronze instead of calling OSMnx inline.
@@ -20,8 +20,8 @@ import pandas as pd
 
 from geomlab import geo
 from geomlab.config import City, get_city
-from geomlab.ingestion import boundaries
-from geomlab.lakehouse import Lake, get_lake
+from geomlab.data import storage
+from geomlab.data.extract import boundaries
 from geomlab.logging import get_logger
 
 log = get_logger(__name__)
@@ -78,11 +78,10 @@ def build_grid(city: City, boundary: gpd.GeoDataFrame, admin: gpd.GeoDataFrame) 
     return grid[["city", "h3_id", "district", "area_m2", "lon", "lat", "geometry"]].reset_index(drop=True)
 
 
-def run(city_slug: str, lake: Lake | None = None) -> int:
-    lake = lake or get_lake()
+def run(city_slug: str) -> int:
     city = get_city(city_slug)
-    boundary = boundaries.load_latest(city_slug, "boundary", lake)
-    raw_admin = boundaries.load_latest(city_slug, "admin", lake)
+    boundary = boundaries.latest(city_slug, "boundary")
+    raw_admin = boundaries.latest(city_slug, "admin")
 
     admin = pick_admin_level(raw_admin.assign(admin_level=pd.to_numeric(raw_admin["admin_level"], errors="coerce")))
     name_col = "name:fr" if "name:fr" in admin.columns and admin["name:fr"].notna().any() else "name"
@@ -93,17 +92,11 @@ def run(city_slug: str, lake: Lake | None = None) -> int:
     ).dropna(subset=["unit_name"])
 
     grid = build_grid(city, boundary, admin)
-    neighbors = geo.neighbor_pairs(grid["h3_id"], NEIGHBOR_K).assign(city=city_slug)
+    neighbors = geo.neighbor_pairs(grid["h3_id"], NEIGHBOR_K)
 
-    pred = f"city = '{city_slug}'"
-    lake.write("silver", "city_boundary", boundary[["city", "geometry"]], predicate=pred)
-    lake.write("silver", "admin_units", admin, predicate=pred)
-    lake.write("silver", "h3_neighbors", neighbors, predicate=pred)
-    version = lake.write("silver", "grid", grid, predicate=pred)
+    storage.write("city_boundary", boundary[["city", "geometry"]], city_slug)
+    storage.write("admin_units", admin, city_slug)
+    storage.write("h3_neighbors", neighbors, city_slug)
+    version = storage.write("grid", grid, city_slug)
     log.info("grid city=%s cells=%d admin_units=%d", city_slug, len(grid), len(admin))
     return version
-
-
-def load_grid(city_slug: str, lake: Lake | None = None) -> gpd.GeoDataFrame:
-    lake = lake or get_lake()
-    return lake.read_geo("silver", "grid", filters=[("city", "=", city_slug)])

@@ -1,4 +1,4 @@
-"""Silver: GEE raster statistics per H3 cell (bronze reduceRegions records → typed table).
+"""Clean: GEE raster statistics per H3 cell (bronze reduceRegions records → typed table).
 
   silver.gee_cells  city, h3_id, pop_cell, ndvi_mean, ndbi_mean, ndwi_mean, builtup_ratio,
                     trees_ratio, grass_ratio, water_ratio, bare_ratio, nightlight_mean,
@@ -11,8 +11,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from geomlab.ingestion import gee as gee_ingest
-from geomlab.lakehouse import Lake, get_lake, read_bytes_table
+from geomlab.data import storage
+from geomlab.data.extract import gee as gee_extract
 from geomlab.logging import get_logger
 
 log = get_logger(__name__)
@@ -52,12 +52,22 @@ def clean(raw: pd.DataFrame, city: str) -> pd.DataFrame:
     return out.drop_duplicates("h3_id")
 
 
-def run(city_slug: str, lake: Lake | None = None) -> int | None:
-    lake = lake or get_lake()
-    rows = lake.manifest(gee_ingest.SOURCE)
-    rows = rows[rows["object_key"].str.endswith(f"/{city_slug}_cells.parquet")]
-    if rows.empty:
-        log.warning("gee_silver city=%s no bronze extract; GEE features will be missing", city_slug)
-        return None
-    df = clean(read_bytes_table(lake.get_raw(rows.iloc[-1]["object_key"])), city_slug)
-    return lake.write("silver", "gee_cells", df, predicate=f"city = '{city_slug}'")
+def placeholder(city: str, h3_ids: pd.Series) -> pd.DataFrame:
+    """All-null satellite features, so the pipeline still runs without an Earth Engine
+    extract (surfaced as ``has_gee = false`` → low-confidence flag)."""
+    cols = ["pop_cell", *INDEX_COLS, *RATIO_COLS, "nightlight_mean", "nightlight_trend"]
+    df = pd.DataFrame({"city": city, "h3_id": h3_ids.to_numpy(), **dict.fromkeys(cols, np.nan), "feature_date": None})
+    df[cols] = df[cols].astype("float64")
+    df["feature_date"] = df["feature_date"].astype("string")
+    return df
+
+
+def run(city_slug: str) -> int:
+    raw = gee_extract.latest(city_slug)
+    if raw is not None:
+        return storage.write("gee_cells", clean(raw, city_slug), city_slug)
+    if len(storage.read("gee_cells", city_slug, columns=["h3_id"], missing_ok=True)):
+        return storage.version("gee_cells")  # keep the earlier result
+    log.warning("gee_placeholder city=%s (no Earth Engine extract)", city_slug)
+    h3_ids = storage.read("grid", city_slug, columns=["h3_id"], geo=False)["h3_id"]
+    return storage.write("gee_cells", placeholder(city_slug, h3_ids), city_slug)

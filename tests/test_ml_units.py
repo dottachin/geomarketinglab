@@ -51,7 +51,7 @@ def test_psi_detects_shift():
 
 
 def test_competition_columns_are_never_features():
-    from geomlab.features.dictionary import model_feature_columns
+    from geomlab.data.features.dictionary import model_feature_columns
 
     df = pd.DataFrame({"pop_cell": [1.0], "ndvi_mean": [0.1], "comp_500m": [3], "h3_id": ["x"]})
     assert model_feature_columns(df) == ["ndvi_mean", "pop_cell"]

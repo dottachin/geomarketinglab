@@ -1,4 +1,4 @@
-"""Silver: HCP indicators per administrative unit, and disaggregated to H3 (doc §3.2).
+"""Clean: HCP indicators per administrative unit, and disaggregated to H3 (doc §3.2).
 
 Parsing and HCP↔OSM name matching are ported from pfe-old ``src/data/extract_hcp.py``
 (geo-code normalisation, per-file parsers, alias table, apostrophe/diacritic handling).
@@ -30,8 +30,8 @@ import openpyxl
 import pandas as pd
 
 from geomlab.config import get_city, hcp_config
-from geomlab.ingestion import hcp as hcp_ingest
-from geomlab.lakehouse import Lake, get_lake
+from geomlab.data import storage
+from geomlab.data.extract import hcp as hcp_extract
 from geomlab.logging import get_logger
 
 log = get_logger(__name__)
@@ -187,31 +187,59 @@ def disaggregate(
     return out.reset_index()
 
 
-def run_units(lake: Lake | None = None) -> int:
-    lake = lake or get_lake()
-    units = build_units_table(hcp_ingest.latest_files(lake))
+def cell_columns(cfg: dict) -> list[str]:
+    d = cfg["disaggregation"]
+    return [f"hcp_{c}" for c in d["extensive"] + d["intensive"]]
+
+
+def placeholder(h3_ids: pd.Series, columns: list[str]) -> pd.DataFrame:
+    """All-null census features (no matched units): surfaced as ``has_hcp = false``."""
+    df = pd.DataFrame({"h3_id": h3_ids.to_numpy(), **dict.fromkeys(columns, np.nan), "hcp_coverage": 0.0})
+    df[columns] = df[columns].astype("float64")
+    return df
+
+
+def run_units() -> int:
+    units = build_units_table(hcp_extract.latest())
     log.info("hcp_units rows=%d cols=%d", len(units), units.shape[1])
-    return lake.write("silver", "hcp_units", units)
+    return storage.write("hcp_units", units)
 
 
-def run_cells(city_slug: str, lake: Lake | None = None) -> int:
-    lake = lake or get_lake()
-    cfg = hcp_config()
+def _cells(city_slug: str, cfg: dict) -> pd.DataFrame:
     city = get_city(city_slug)
-    units = lake.read("silver", "hcp_units")
+    units = storage.read("hcp_units")
     prefixes = (cfg.get("city_geo_code_prefixes") or {}).get(city_slug)
     if prefixes:
         units = units[units["geo_code"].map(lambda c: any(c.startswith(p) for p in prefixes))]
-    admin = lake.read_geo("silver", "admin_units", filters=[("city", "=", city_slug)])
-    grid = lake.read_geo("silver", "grid", filters=[("city", "=", city_slug)])
+    admin = storage.read("admin_units", city_slug)
+    grid = storage.read("grid", city_slug)
     matched = match_units(units, admin, (cfg.get("name_aliases") or {}).get(city_slug, {}))
-    pop = None
-    if lake.exists("silver", "gee_cells"):
-        gee = lake.read("silver", "gee_cells", filters=[("city", "=", city_slug)], columns=["h3_id", "pop_cell"])
-        pop = gee.set_index("h3_id")["pop_cell"]
+    gee = storage.read("gee_cells", city_slug, columns=["h3_id", "pop_cell"], missing_ok=True)
+    pop = gee.set_index("h3_id")["pop_cell"] if len(gee) else None
     d = cfg["disaggregation"]
     cells = disaggregate(matched, grid, pop, d["extensive"], d["intensive"], city.crs_projected)
-    cells["city"] = city_slug
     log.info("hcp_cells city=%s matched_units=%d/%d covered_cells=%.0f%%", city_slug, len(matched),
              len(admin), 100 * (cells["hcp_coverage"] > 0.5).mean())
-    return lake.write("silver", "hcp_cells", cells, predicate=f"city = '{city_slug}'")
+    return cells
+
+
+def run_cells(city_slug: str) -> int:
+    """Census indicators per cell. Census is enrichment: if parsing or matching fails, the
+    earlier result is kept (or nulls are written) so the feature build is never blocked."""
+    cfg = hcp_config()
+    wanted = cell_columns(cfg)
+    try:
+        cells = _cells(city_slug, cfg)
+        missing = [c for c in wanted if c not in cells.columns]
+        return storage.write("hcp_cells", cells.assign(**dict.fromkeys(missing, np.nan)), city_slug)
+    except Exception as exc:  # noqa: BLE001
+        log.error("hcp_cells_failed city=%s error=%s", city_slug, exc)
+    current = storage.read("hcp_cells", city_slug, missing_ok=True)
+    if len(current):
+        missing = [c for c in wanted if c not in current.columns]
+        if not missing:
+            return storage.version("hcp_cells")
+        return storage.write("hcp_cells", current.assign(**dict.fromkeys(missing, np.nan)), city_slug)
+    log.warning("hcp_placeholder city=%s (no HCP units matched)", city_slug)
+    h3_ids = storage.read("grid", city_slug, columns=["h3_id"], geo=False)["h3_id"]
+    return storage.write("hcp_cells", placeholder(h3_ids, wanted), city_slug)

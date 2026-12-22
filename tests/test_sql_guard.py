@@ -31,7 +31,7 @@ def test_large_limit_is_capped():
 
 
 def test_insert_chunks_stay_under_postgres_parameter_limit():
-    from geomlab.serving.db import PG_MAX_PARAMS, rows_per_insert
+    from geomlab.data.load.sql import PG_MAX_PARAMS, rows_per_insert
 
     for n_cols in (1, 7, 19, 110, 400, 70000):
         assert rows_per_insert(n_cols) * n_cols <= PG_MAX_PARAMS or rows_per_insert(n_cols) == 1

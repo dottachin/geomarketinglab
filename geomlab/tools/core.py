@@ -18,11 +18,10 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sqlalchemy import text
 
 from geomlab.config import business_types, cities, get_business_type
-from geomlab.features.dictionary import describe, feature_dictionary
-from geomlab.serving.db import engine
+from geomlab.data.features.dictionary import describe, feature_dictionary
+from geomlab.data.load import queries
 from geomlab.tools import sql_guard
 
 MAX_K = 50
@@ -72,8 +71,7 @@ def _h3(h3_id: str) -> str:
 
 
 def _active() -> dict:
-    with engine("ro").connect() as con:
-        row = con.execute(text("SELECT model_version, family, data_date, metrics FROM serving.active_model")).mappings().first()
+    row = queries.active_model()
     if row is None:
         raise NotReadyError("no model has been scored yet; run the training and scoring DAGs")
     return dict(row) | {"data_date": str(row["data_date"])}
@@ -91,21 +89,6 @@ def _records(df: pd.DataFrame) -> list[dict]:
     return [{k: _clean(v) for k, v in r.items()} for r in df.to_dict("records")]
 
 
-# Human-readable place names of a hexagon (OSM neighbourhood, nearby prominent named POI).
-# Nullable; selected only if the serving schema already has them, so the tools keep working
-# against a database that predates the columns (they then come back as null).
-CELL_LABELS = ("neighbourhood", "landmark")
-
-
-def _label_cols(con, alias: str = "c", cols: tuple[str, ...] = CELL_LABELS) -> str:
-    """SELECT fragment for the label columns of ``serving.cells`` (names from CELL_LABELS only)."""
-    present = {r[0] for r in con.execute(text("""
-        SELECT column_name FROM information_schema.columns
-        WHERE table_schema = 'serving' AND table_name = 'cells' AND column_name = ANY(:cols)"""),
-        {"cols": list(cols)})}
-    return ", ".join(f"{alias}.{c}" if c in present else f"NULL::text AS {c}" for c in cols)
-
-
 # ----------------------------------------------------------------------------- tools
 def recommend_locations(business_type: str, city: str, k: int = 10, district: str | None = None,
                         max_competitors: int | None = None, min_population: float | None = None,
@@ -114,49 +97,18 @@ def recommend_locations(business_type: str, city: str, k: int = 10, district: st
     bt, c = _business(business_type), _city(city)
     k = max(1, min(int(k), MAX_K))
     active = _active()
-    where = ["s.model_version = :mv", "s.city = :city", "s.business_type = :bt"]
-    params: dict[str, Any] = {"mv": active["model_version"], "city": c, "bt": bt, "k": k}
-    with engine("ro").connect() as con:
-        labels = _label_cols(con)
-    has_neigh = labels.startswith("c.neighbourhood")
-    if district:  # matches the arrondissement or, when available, the OSM neighbourhood
-        where.append("(c.district ILIKE :district OR c.neighbourhood ILIKE :district)" if has_neigh
-                     else "c.district ILIKE :district")
-        params["district"] = f"%{district}%"
-    if max_competitors is not None:
-        where.append("s.competitors_catchment <= :maxc")
-        params["maxc"] = int(max_competitors)
-    if min_population is not None:
-        where.append("coalesce(s.pop_catchment, 0) >= :minp")
-        params["minp"] = float(min_population)
-    if exclude_low_confidence:
-        where.append("NOT s.low_confidence")
-    if opportunity_only:
-        where.append("s.opportunity")
-    sql = f"""
-        SELECT s.h3_id, c.district, {labels}, s.rank AS city_rank, s.final_score, s.suitability, s.saturation,
-               s.n_existing, s.competitors_catchment, s.nearest_competitor_m, s.pop_catchment,
-               s.opportunity, s.low_confidence, s.confidence_reasons,
-               ST_X(c.centroid) AS lon, ST_Y(c.centroid) AS lat
-        FROM serving.scores s JOIN serving.cells c ON c.h3_id = s.h3_id
-        WHERE {' AND '.join(where)}
-        ORDER BY s.final_score DESC LIMIT :k"""
-    with engine("ro").connect() as con:
-        df = pd.read_sql(text(sql), con, params=params)
+    filters = {"district": district, "max_competitors": max_competitors, "min_population": min_population,
+               "exclude_low_confidence": exclude_low_confidence, "opportunity_only": opportunity_only}
+    df = queries.top_cells(c, bt, active["model_version"], k, **filters)
     if district and df.empty:
-        with engine("ro").connect() as con:
-            col = "unnest(ARRAY[district, neighbourhood])" if has_neigh else "district"
-            names = [r[0] for r in con.execute(text(
-                f"SELECT DISTINCT n FROM (SELECT {col} AS n FROM serving.cells WHERE city = :c) t "
-                "WHERE n IS NOT NULL ORDER BY 1"), {"c": c})]
-        raise ToolInputError(f"no scored cells match district '{district}' in {c}", "district", names)
+        raise ToolInputError(f"no scored cells match district '{district}' in {c}", "district", queries.area_names(c))
     df.insert(0, "rank", range(1, len(df) + 1))
     for col in ("final_score", "suitability", "saturation"):
         df[col] = df[col].round(3)
     df["top_reasons"] = _top_reasons(list(df["h3_id"]), bt, active["model_version"]) if len(df) else []
     return {
         "evidence": "model",
-        "business_type": bt, "city": c, "filters": {k_: v for k_, v in params.items() if k_ not in ("mv", "city", "bt", "k")},
+        "business_type": bt, "city": c, "filters": {k_: v for k_, v in filters.items() if v not in (None, False)},
         "results": _records(df),
         "model_version": active["model_version"], "model_family": active["family"], "data_date": active["data_date"],
         "score_definition": "final_score = calibrated suitability × (1 − λ·saturation); suitability is the "
@@ -169,13 +121,8 @@ def recommend_locations(business_type: str, city: str, k: int = 10, district: st
 def _top_reasons(h3_ids: list[str], bt: str, mv: str, n: int = 3) -> list[list[str]]:
     """The n strongest positive SHAP drivers of each cell, as readable labels, so a ranked list
     can be justified without one explain_location call per result."""
-    with engine("ro").connect() as con:
-        rows = con.execute(text("""
-            SELECT h3_id, feature FROM serving.shap_drivers
-            WHERE h3_id = ANY(:ids) AND business_type = :bt AND model_version = :mv AND shap > 0
-            ORDER BY h3_id, rank"""), {"ids": h3_ids, "bt": bt, "mv": mv}).all()
     by_cell: dict[str, list[str]] = {}
-    for h, feature in rows:
+    for h, feature in queries.positive_drivers(h3_ids, bt, mv):
         labels = by_cell.setdefault(h, [])
         if len(labels) < n:
             labels.append(describe(feature).description)
@@ -188,39 +135,13 @@ def explain_location(h3_id: str, business_type: str) -> dict:
     active = _active()
     mv = active["model_version"]
     catchment = get_business_type(bt).catchment_m
-    with engine("ro").connect() as con:
-        labels = _label_cols(con)
-        score = con.execute(text(f"""
-            SELECT s.*, c.district, {labels}, ST_X(c.centroid) AS lon, ST_Y(c.centroid) AS lat,
-                   (SELECT count(*) FROM serving.scores n
-                    WHERE n.model_version = s.model_version AND n.city = s.city
-                      AND n.business_type = s.business_type) AS n_cells
-            FROM serving.scores s JOIN serving.cells c ON c.h3_id = s.h3_id
-            WHERE s.h3_id = :h AND s.business_type = :bt AND s.model_version = :mv"""),
-            {"h": cell, "bt": bt, "mv": mv}).mappings().first()
-        if score is None:
-            raise ToolInputError(f"hexagon {cell} has no score for {bt} (not a candidate cell or outside the pilot cities)", "h3_id")
-        drivers = pd.read_sql(text("""SELECT rank, feature, value, shap FROM serving.shap_drivers
-            WHERE h3_id = :h AND business_type = :bt AND model_version = :mv ORDER BY rank"""), con,
-            params={"h": cell, "bt": bt, "mv": mv})
-        comps = pd.read_sql(text("""
-            SELECT p.name, round(ST_Distance(p.geom::geography, c.centroid::geography)) AS distance_m
-            FROM serving.pois p, serving.cells c
-            WHERE c.h3_id = :h AND p.city = c.city AND p.category = :bt
-              AND ST_DWithin(p.geom::geography, c.centroid::geography, :r)
-            ORDER BY distance_m LIMIT 10"""), con, params={"h": cell, "bt": bt, "r": catchment})
-        neigh = pd.read_sql(text(f"""
-            SELECT s.h3_id, {_label_cols(con, cols=("neighbourhood",))}, round(s.final_score::numeric, 3) AS final_score, s.rank AS city_rank, s.n_existing
-            FROM serving.scores s JOIN serving.cells c ON c.h3_id = s.h3_id
-            JOIN serving.cells me ON me.h3_id = :h
-            WHERE s.business_type = :bt AND s.model_version = :mv AND s.h3_id <> :h
-              AND ST_DWithin(c.centroid::geography, me.centroid::geography, 400)
-            ORDER BY s.final_score DESC LIMIT 6"""), con, params={"h": cell, "bt": bt, "mv": mv})
-        cols = ", ".join(f'"{c}"' for c in KEY_STATS)
-        try:
-            stats = con.execute(text(f"SELECT {cols} FROM gold.cell_features WHERE h3_id = :h"), {"h": cell}).mappings().first()
-        except Exception:  # noqa: BLE001 - features table schema may lag behind KEY_STATS
-            stats = None
+    score = queries.cell_score(cell, bt, mv)
+    if score is None:
+        raise ToolInputError(f"hexagon {cell} has no score for {bt} (not a candidate cell or outside the pilot cities)", "h3_id")
+    drivers = queries.cell_drivers(cell, bt, mv)
+    comps = queries.competitors_near(cell, bt, catchment)
+    neigh = queries.neighbouring_scores(cell, bt, mv)
+    stats = queries.cell_statistics(cell, KEY_STATS)
 
     drv = []
     for r in drivers.itertuples():
@@ -277,8 +198,7 @@ def query_stats(sql: str) -> dict:
     except sql_guard.SQLRejected as exc:
         raise ToolInputError(str(exc), "sql", sorted(sql_guard.ALLOWED_TABLES)) from None
     active = _active()
-    with engine("sql").connect() as con:
-        df = pd.read_sql(text(safe), con)
+    df = queries.run_analytics_sql(safe)
     return {"evidence": "model", "sql": safe, "columns": list(df.columns), "rows": _records(df.head(sql_guard.MAX_ROWS)),
             "row_count": len(df), "model_version": active["model_version"], "data_date": active["data_date"]}
 
@@ -301,10 +221,8 @@ def simulate_location(h3_id: str, business_type: str, changes: dict[str, float])
     if bad:
         raise ToolInputError(f"cannot change {bad}", "changes", sorted(f for f in d if not f.startswith("ctx")))
     bundle = _champion()
-    with engine("ro").connect() as con:
-        base = pd.read_sql(text("SELECT * FROM gold.cell_features WHERE h3_id = :h"), con, params={"h": cell})
-        sc = con.execute(text("""SELECT competitors_catchment, pop_catchment, n_existing FROM serving.scores
-            WHERE h3_id = :h AND business_type = :bt ORDER BY scored_at DESC LIMIT 1"""), {"h": cell, "bt": bt}).mappings().first()
+    base = queries.cell_features(cell)
+    sc = queries.latest_competition(cell, bt)
     if base.empty:
         raise ToolInputError(f"no features for hexagon {cell}", "h3_id")
     scenario = base.copy()
@@ -343,31 +261,16 @@ def map_cells(city: str, business_type: str) -> dict:
     the existing businesses of that type."""
     c, bt = _city(city), _business(business_type)
     active = _active()
-    with engine("ro").connect() as con:
-        rows = con.execute(text(f"""
-            SELECT s.h3_id, c.district, {_label_cols(con)}, round(s.final_score::numeric, 4) AS final_score,
-                   round(s.suitability::numeric, 4) AS suitability, round(s.saturation::numeric, 4) AS saturation,
-                   s.rank, s.n_existing, s.competitors_catchment, round(s.pop_catchment::numeric) AS pop_catchment,
-                   s.opportunity, s.low_confidence
-            FROM serving.scores s JOIN serving.cells c ON c.h3_id = s.h3_id
-            WHERE s.model_version = :mv AND s.city = :c AND s.business_type = :bt ORDER BY s.rank"""),
-            {"mv": active["model_version"], "c": c, "bt": bt}).mappings().all()
-        comps = con.execute(text("""SELECT name, ST_X(geom) AS lon, ST_Y(geom) AS lat FROM serving.pois
-            WHERE city = :c AND category = :bt"""), {"c": c, "bt": bt}).mappings().all()
+    rows = queries.map_scores(c, bt, active["model_version"])
+    comps = queries.business_locations(c, bt)
     return {"city": c, "business_type": bt, "model_version": active["model_version"], "data_date": active["data_date"],
             "cells": [{k: (float(v) if hasattr(v, "is_finite") else v) for k, v in r.items()} for r in rows],
-            "competitors": [dict(r) for r in comps]}
+            "competitors": comps}
 
 
 def list_pois(city: str) -> list[dict]:
     """Every point of interest of a city (existing businesses and attractors) for the map."""
-    c = _city(city)
-    with engine("ro").connect() as con:
-        rows = con.execute(text("""
-            SELECT name, role, category, round(ST_X(geom)::numeric, 6)::float AS lon,
-                   round(ST_Y(geom)::numeric, 6)::float AS lat
-            FROM serving.pois WHERE city = :c"""), {"c": c}).mappings().all()
-    return [dict(r) for r in rows]
+    return queries.pois(_city(city))
 
 
 def list_business_types() -> list[dict]:

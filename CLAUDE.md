@@ -6,7 +6,11 @@ Implementation of `../GeoMarketingLab_Architecture.docx`. Map of doc sections �
 - `.venv/bin/python -m pytest` — unit tests + offline end-to-end run on the synthetic city `testville`
 - `.venv/bin/ruff check geomlab tests airflow`
 - `.venv/bin/geomlab --help` — every pipeline step (the Airflow DAGs call the same functions)
-- Stack: `cd infra && docker compose --env-file ../.env up -d` (RustFS, PostGIS+pgvector, Airflow 3, MLflow, API, MCP, Martin, web)
+- Stack: `cd infra && docker compose --env-file ../.env --profile local-llm up -d` (RustFS, PostGIS+pgvector, Airflow 3, MLflow, API, MCP, Martin, web, Ollama)
+
+## Layout
+- `geomlab/data/` holds all data handling, by stage: `extract/` (one file per source) → `clean/` → `features/` → `load/` (DuckDB warehouse, PostGIS loaders, `queries.py` = all the app's SQL, RAG store); `storage.py` is the lake (raw files + named tables).
+- Training/scoring live in `geomlab/ml/` and read through `data.storage`. API, tools and genai call `data.load.queries` / `data.load.documents`; nothing outside `geomlab/data/` opens a connection or writes SQL.
 
 ## Rules that matter
 1. Store geometries in EPSG:4326; measure only in the city's projected CRS via `geomlab/geo.py`.

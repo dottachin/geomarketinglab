@@ -31,7 +31,12 @@ def test_taxonomy_business_before_attractor(env):
     assert t.classify({"amenity": "pharmacy"}) == ("business", "pharmacy")
     assert t.classify({"healthcare": "pharmacy"}) == ("business", "pharmacy")  # not 'clinic'
     assert t.classify({"shop": "bakery"}) == ("business", "bakery")
-    assert t.classify({"shop": "clothes"}) == ("attractor", "retail_other")
+    assert t.classify({"shop": "clothes"}) == ("business", "clothes")
+    assert t.classify({"shop": "gift"}) == ("attractor", "retail_other")
+    assert t.classify({"office": "government"}) == ("attractor", "government")  # before office=*
+    assert t.classify({"office": "company"}) == ("attractor", "office")
+    assert t.classify({"leisure": "sports_centre", "sport": "fitness"}) == ("business", "gym")
+    assert t.classify({"leisure": "sports_centre"}) == ("attractor", "sports")
     assert t.classify({"amenity": "place_of_worship", "religion": "muslim"}) == ("attractor", "mosque")
     assert t.classify({"amenity": "place_of_worship"}) is None
     assert t.classify({"office": "no"}) is None
@@ -43,9 +48,9 @@ def test_business_types_need_selectors(env):
     from geomlab import config
 
     p = env / "config" / "business_types.yaml"
-    data = yaml.safe_load(p.read_text())
+    data = yaml.safe_load(p.read_text(encoding="utf-8"))
     data["florist"] = {"display_name": {"en": "Florist"}}
-    p.write_text(yaml.safe_dump(data))
+    p.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
     config.business_types.cache_clear()
     with pytest.raises(ValueError, match="florist"):
         config.business_types()

@@ -12,16 +12,15 @@ from airflow.sdk import dag, task
 def ingest_gee():
     @task(outlets=[GEE], execution_timeout=None)
     def extract_and_clean() -> dict:
-        from geomlab.features import gee_silver
-        from geomlab.features.grid import load_grid
-        from geomlab.ingestion import gee
+        from geomlab.data.clean import gee as gee_clean
+        from geomlab.data.extract import gee
 
-        status = gee.ingest({c: load_grid(c) for c in cities()})
+        status = gee.run(cities())
         changed = [c for c, s in status.items() if s != "unchanged"]
         if not changed:
             raise AirflowSkipException("GEE change token unchanged")
         for c in changed:
-            gee_silver.run(c)
+            gee_clean.run(c)
         return status
 
     extract_and_clean()

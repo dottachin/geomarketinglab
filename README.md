@@ -52,12 +52,12 @@ It was built as an end-of-study project (PFE, Master MSDE) and implements `../Ge
 
 ```
 Sources            GEE (Sentinel-2, VIIRS, WorldPop, Dynamic World) · OSM (Geofabrik + diffs) · HCP RGPH 2024
-Ingestion          Airflow 3 DAGs, one per source, daily + change detection        airflow/dags, geomlab/ingestion
-Lakehouse          RustFS (S3) + Delta Lake, bronze/silver/gold, DuckDB             geomlab/lakehouse.py
-Processing         H3 res 9 grid, feature families (Python) → dbt-duckdb gold       geomlab/features, dbt/
+Ingestion          Airflow 3 DAGs, one per source, daily + change detection        airflow/dags, geomlab/data/extract
+Lakehouse          RustFS (S3) + Delta Lake, bronze/silver/gold, DuckDB             geomlab/data/storage.py
+Processing         H3 res 9 grid, feature families (Python) → dbt-duckdb gold       geomlab/data/{clean,features}, dbt/
 ML                 LightGBM baseline → MLP + type embedding → GraphSAGE, spatial CV, MLflow   geomlab/ml
 Scoring            calibrated suitability × (1 − λ·saturation), SHAP drivers → PostGIS        geomlab/ml/scoring.py
-Serving stores     PostgreSQL + PostGIS + pgvector                                  geomlab/serving
+Serving stores     PostgreSQL + PostGIS + pgvector                                  geomlab/data/load
 Tool layer         recommend / explain / search_documents / query_stats / simulate  geomlab/tools
                    exposed by FastAPI and an MCP server                             geomlab/api, geomlab/mcp_server.py
 LLM + UI           tool-calling agent (Claude or Ollama) · React + MapLibre + deck.gl   geomlab/genai, web/
@@ -120,17 +120,18 @@ pfe-msde/
 ├── dbt/                 dbt-duckdb project: staging → intermediate → gold, with tests
 ├── docs/                architecture map, reuse notes
 ├── geomlab/
-│   ├── ingestion/       boundaries, OSM, GEE, HCP collectors with change detection
-│   ├── features/        H3 grid, silver builders, feature families, place names
-│   ├── quality/         data-quality gate before gold is published
+│   ├── data/            all data handling, by pipeline stage
+│   │   ├── extract/     download raw data per source (boundaries, OSM, GEE, HCP) with change detection
+│   │   ├── clean/       raw → clean tables per source (H3 grid, OSM, GEE, HCP, place names)
+│   │   ├── features/    feature families, feature dictionary, quality gate, gold build (dbt)
+│   │   ├── load/        DuckDB warehouse, PostGIS loaders, the app's SQL queries, RAG store
+│   │   └── storage.py   the lake: raw files (bronze) and named tables (silver/gold)
 │   ├── ml/              training, spatial CV, models (LightGBM, MLP, GraphSAGE), scoring, drift
-│   ├── serving/         PostGIS schema and loaders
 │   ├── tools/           the shared tool layer, its JSON schemas and the SQL guard
 │   ├── genai/           tool-calling agent, prompts, embeddings, indexing, hybrid retrieval
 │   ├── api/             FastAPI app and Pydantic schemas
 │   ├── mcp_server.py    MCP tools, resources and prompt
 │   ├── geo.py           CRS and H3 helpers (the only place distances and areas are computed)
-│   ├── lakehouse.py     RustFS / Delta bronze-silver-gold access
 │   └── cli.py           `geomlab` command line (the DAGs call the same functions)
 ├── infra/               docker-compose.yml, Dockerfiles, Martin config
 ├── tests/               pytest suite + synthetic city "testville"
@@ -224,7 +225,7 @@ cd infra && docker compose --env-file ../.env up -d postgres rustfs && cd ..   #
 cd web && npm install && npm run dev                    # UI on :5173 (needs Node 22)
 ```
 
-Individual steps: `geomlab ingest {boundaries,osm,gee,hcp}`, `geomlab silver {grid,osm,hcp-units,cells}`, `geomlab features`, `geomlab train`, `geomlab score`, `geomlab drift`, `geomlab lake-init`, `geomlab db-init`.
+Individual steps: `geomlab extract {boundaries,osm,gee,hcp}`, `geomlab clean {grid,osm,hcp-units,names}`, `geomlab features`, `geomlab train`, `geomlab score`, `geomlab drift`, `geomlab lake-init`, `geomlab db-init`.
 
 Makefile shortcuts: `make install`, `make pipeline CITY=rabat`, `make api`, `make web`, `make mcp`, `make test`, `make lint`.
 
@@ -236,7 +237,7 @@ Makefile shortcuts: `make install`, `make pipeline CITY=rabat`, `make api`, `mak
 |---|---|---|
 | 1. Ingest | `ingest_osm`, `ingest_gee`, `ingest_hcp` (daily), `ingest_boundaries` (weekly) | Download only what changed. OSM: Geofabrik sequence number; GEE: a token built from the latest VIIRS month, WorldPop year and Sentinel-2 window; HCP and boundaries: content hash. Nothing changed → the task is skipped and nothing downstream runs. |
 | 2. Bronze | `Lake.put_raw` | Raw files stored immutably under an `ingest_date=` partition, with a manifest (URL, SHA-256, change token). |
-| 3. Silver | `geomlab/features/*_silver.py`, `grid.py` | H3 grid clipped to the city, POIs mapped to the taxonomy, GEE reductions per cell, HCP census disaggregated to cells (population-weighted, mass-preserving). |
+| 3. Silver | `geomlab/data/clean/*.py` | H3 grid clipped to the city, POIs mapped to the taxonomy, GEE reductions per cell, HCP census disaggregated to cells (population-weighted, mass-preserving). |
 | 4. Gold | `build_features` → dbt → quality gate | Feature families computed per city, `dbt build` with tests, then the data-quality gate decides whether gold is published. |
 | 5. Train | `train_model` (weekly) | Spatial CV, MLflow tracking, best model gets the `champion` alias. |
 | 6. Score | `score_cells` | Drift check, calibrated scores, saturation penalty and SHAP drivers written to PostGIS and `gold/scores`. |

@@ -39,3 +39,51 @@ supermarket:
   catchment_m: 800
   residents_per_business: 6000
   saturation_lambda: 0.5
+
+restaurant:
+  display_name: { en: "Restaurant", fr: "Restaurant", ar: "مطعم" }
+  catchment_m: 400
+  residents_per_business: 1500
+  saturation_lambda: 0.4
+
+fast_food:
+  display_name: { en: "Fast food", fr: "Restauration rapide", ar: "وجبات سريعة" }
+  catchment_m: 400
+  residents_per_business: 2000
+  saturation_lambda: 0.4
+
+hairdresser:
+  display_name: { en: "Hairdresser & beauty", fr: "Coiffure & beauté", ar: "حلاقة وتجميل" }
+  catchment_m: 400
+  residents_per_business: 1500
+  saturation_lambda: 0.5
+
+clothes:
+  display_name: { en: "Clothing & shoes", fr: "Vêtements & chaussures", ar: "ملابس وأحذية" }
+  catchment_m: 800
+  residents_per_business: 3000
+  saturation_lambda: 0.3   # shops cluster: competitors also draw shoppers
+
+optician:
+  display_name: { en: "Optician", fr: "Opticien", ar: "نظاراتي" }
+  catchment_m: 800
+  residents_per_business: 10000
+  saturation_lambda: 0.5
+
+laundry:
+  display_name: { en: "Laundry & dry cleaning", fr: "Pressing & laverie", ar: "مصبنة" }
+  catchment_m: 500
+  residents_per_business: 4000
+  saturation_lambda: 0.5
+
+mobile_phone:
+  display_name: { en: "Phone & electronics shop", fr: "Téléphonie & électronique", ar: "هواتف وإلكترونيات" }
+  catchment_m: 600
+  residents_per_business: 4000
+  saturation_lambda: 0.4
+
+hardware:
+  display_name: { en: "Hardware store", fr: "Quincaillerie", ar: "متجر الأدوات" }
+  catchment_m: 800
+  residents_per_business: 8000
+  saturation_lambda: 0.5

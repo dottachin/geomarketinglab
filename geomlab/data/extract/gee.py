@@ -24,7 +24,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 
-from geomlab.lakehouse import Lake, df_to_parquet_bytes, get_lake
+from geomlab.data import storage
 from geomlab.logging import get_logger
 from geomlab.settings import get_settings
 
@@ -117,23 +117,31 @@ def extract_city(ee, cells: pd.DataFrame, months: int = 12) -> pd.DataFrame:
     return out.drop(columns=[c for c in out.columns if c.startswith("system:")], errors="ignore")
 
 
-def ingest(cells_by_city: dict[str, pd.DataFrame], lake: Lake | None = None, force: bool = False) -> dict:
-    """Run zonal stats for every city when the change token moved. ``cells_by_city`` comes
-    from ``silver.grid`` (the grid must exist before GEE can be reduced per cell)."""
-    lake = lake or get_lake()
+def filename(city_slug: str) -> str:
+    return f"{city_slug}_cells.parquet"
+
+
+def run(city_slugs: list[str], force: bool = False) -> dict:
+    """Zonal statistics for each city's H3 grid (built by ``clean.grid``) when the change
+    token moved; returns {city: "unchanged" | "extracted:<n>"}."""
     ee = init_ee()
     token = change_token(ee)
     status = {}
-    for city, cells in cells_by_city.items():
-        fname = f"{city}_cells.parquet"
-        if not force and lake.last_token(SOURCE, prefix=fname) == token:
+    for city in city_slugs:
+        if not force and storage.last_token(SOURCE, filename(city)) == token:
             status[city] = "unchanged"
             continue
-        df = extract_city(ee, cells)
+        df = extract_city(ee, storage.read("grid", city))
         df["extracted_at"] = datetime.now(UTC).isoformat()
         df["change_token"] = token
-        lake.put_raw(SOURCE, fname, df_to_parquet_bytes(df), url=json.dumps({"datasets": [VIIRS, WORLDPOP]}),
-                     change_token=token)
+        storage.save_raw(SOURCE, filename(city), storage.to_parquet_bytes(df), change_token=token,
+                         url=json.dumps({"datasets": [VIIRS, WORLDPOP]}))
         status[city] = f"extracted:{len(df)}"
         log.info("gee city=%s cells=%d token=%s", city, len(df), token)
     return status
+
+
+def latest(city_slug: str) -> pd.DataFrame | None:
+    """Newest raw Earth Engine records of a city, or None if never extracted."""
+    data = storage.latest_raw(SOURCE, filename(city_slug))
+    return None if data is None else storage.from_parquet_bytes(data)

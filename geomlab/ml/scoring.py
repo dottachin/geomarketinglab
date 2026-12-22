@@ -19,7 +19,8 @@ import numpy as np
 import pandas as pd
 
 from geomlab.config import business_types, model_config
-from geomlab.lakehouse import Lake, get_lake
+from geomlab.data import storage
+from geomlab.data.load import sql
 from geomlab.logging import get_logger
 from geomlab.ml.bundle import SuitabilityBundle
 
@@ -107,30 +108,26 @@ def top_drivers(bundle: SuitabilityBundle, cells, rows: pd.DataFrame, scores: pd
     return pd.DataFrame(recs, columns=["h3_id", "business_type", "model_version", "rank", "feature", "value", "shap"])
 
 
-def run(lake: Lake | None = None, publish_db: bool = True) -> dict:
+def run(publish_db: bool = True) -> dict:
+    """Score with the champion, save to gold, and load the results into PostGIS."""
     from geomlab.ml.train import load_champion
 
-    lake = lake or get_lake()
     bundle = load_champion()
-    cells_frame = lake.read("gold", "cell_features")
-    rows = lake.read("gold", "training_set")
+    cells_frame = storage.read("cell_features")
+    rows = storage.read("training_set")
     scores, drivers = score(bundle, cells_frame, rows)
-    lake.write("gold", "scores", scores.assign(confidence_reasons=scores["confidence_reasons"].map(json.dumps)))
-    lake.write("gold", "shap_drivers", drivers)
+    storage.write("scores", scores.assign(confidence_reasons=scores["confidence_reasons"].map(json.dumps)))
+    storage.write("shap_drivers", drivers)
     if publish_db:
-        from geomlab.serving import db
-
-        grid = lake.read_geo("silver", "grid")
-        db.init_schema()
-        names = lake.read("silver", "cell_names") if lake.exists("silver", "cell_names") else None
-        db.load_cells(grid, names)
-        poi = lake.read_geo("silver", "poi")
+        sql.init_schema()
+        sql.load_cells(storage.read("grid"), storage.read("cell_names", missing_ok=True))
+        poi = storage.read("poi", geo=True)
         for city in poi["city"].unique():
-            db.load_pois(poi[poi["city"] == city], city)
-        db.load_gold_features(cells_frame)
+            sql.load_pois(poi[poi["city"] == city], city)
+        sql.load_gold_features(cells_frame)
         active = {"model_version": bundle.model_version, "family": bundle.family,
                   "data_date": scores["data_date"].iloc[0] if len(scores) else date.today(),
                   "metrics": json.dumps({k: v for k, v in bundle.metadata.get("cv", {}).items() if "mean" in k})}
-        db.replace_scores(scores, drivers, bundle.model_version, active)
+        sql.replace_scores(scores, drivers, bundle.model_version, active)
     log.info("scored rows=%d model_version=%s", len(scores), bundle.model_version)
     return {"rows": len(scores), "model_version": bundle.model_version}

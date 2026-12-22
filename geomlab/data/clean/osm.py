@@ -1,4 +1,4 @@
-"""Silver: OSM layers per city, parsed from the Geofabrik working copy with pyosmium.
+"""Clean: OSM layers per city, parsed from the Geofabrik working copy with pyosmium.
 
 One pass over the PBF produces, for every configured city (filtered by bbox, then by
 boundary polygon):
@@ -26,9 +26,9 @@ from shapely.geometry import LineString, Polygon
 
 from geomlab import geo
 from geomlab.config import PoiTaxonomy, cities, naming_config, poi_taxonomy
-from geomlab.features.naming import clean_name
-from geomlab.ingestion import osm as osm_ingest
-from geomlab.lakehouse import Lake, get_lake
+from geomlab.data import storage
+from geomlab.data.clean.names import clean_name
+from geomlab.data.extract import osm as osm_extract
 from geomlab.logging import get_logger
 
 log = get_logger(__name__)
@@ -147,13 +147,12 @@ def _within(gdf: gpd.GeoDataFrame, boundary) -> gpd.GeoDataFrame:
     return gdf[gdf.intersects(boundary)]
 
 
-def run(city_slugs: list[str] | None = None, lake: Lake | None = None) -> dict[str, int]:
+def run(city_slugs: list[str] | None = None) -> dict[str, int]:
     from shapely import from_wkb
 
-    lake = lake or get_lake()
     city_slugs = city_slugs or list(cities())
-    pbf = osm_ingest.ensure_working_copy(lake)
-    bounds = lake.read_geo("silver", "city_boundary")
+    pbf = osm_extract.ensure_working_copy()
+    bounds = storage.read("city_boundary", city_slugs)
     bboxes = {}
     boundary_geom = {}
     for slug in city_slugs:
@@ -169,7 +168,6 @@ def run(city_slugs: list[str] | None = None, lake: Lake | None = None) -> dict[s
     counts = {}
     for slug in city_slugs:
         acc, city, b = handler.acc[slug], cities()[slug], boundary_geom[slug]
-        pred = f"city = '{slug}'"
 
         poi = pd.DataFrame(acc.pois, columns=["osm_id", "role", "category", "name", "name_en", "name_fr", "lon", "lat"])
         poi = poi.astype({"name": "string", "name_en": "string", "name_fr": "string"})
@@ -179,19 +177,19 @@ def run(city_slugs: list[str] | None = None, lake: Lake | None = None) -> dict[s
         poi = _dedupe_near(poi, city.crs_projected, 15.0)
         poi["h3_id"] = geo.points_to_cells(poi["lon"].to_numpy(), poi["lat"].to_numpy(), city.h3_resolution)
         poi["city"] = slug
-        lake.write("silver", "poi", poi, predicate=pred)
+        storage.write("poi", poi, slug)
 
         places = pd.DataFrame(acc.places, columns=["osm_id", "place", "name", "lon", "lat"])
         places = places.astype({"osm_id": "string", "place": "string", "name": "string",
                                 "lon": "float64", "lat": "float64"})
         pts = gpd.points_from_xy(places["lon"], places["lat"], crs=geo.WGS84)
         places = places[pts.intersects(b)].drop_duplicates("osm_id").assign(city=slug)
-        lake.write("silver", "places", places, predicate=pred)
+        storage.write("places", places, slug)
 
         roads = pd.DataFrame(acc.roads, columns=["osm_id", "highway", "road_class", "node_refs", "wkb"])
         roads = gpd.GeoDataFrame(roads.drop(columns="wkb"), geometry=from_wkb(roads["wkb"].to_numpy()), crs=geo.WGS84)
         roads = _within(roads, b).assign(city=slug)
-        lake.write("silver", "roads", roads, predicate=pred)
+        storage.write("roads", roads, slug)
 
         nodes = pd.DataFrame(
             [(r, c, *acc.node_xy[r]) for r, c in acc.street_count.items() if r in acc.node_xy],
@@ -199,12 +197,12 @@ def run(city_slugs: list[str] | None = None, lake: Lake | None = None) -> dict[s
         )
         nodes["h3_id"] = geo.points_to_cells(nodes["lon"].to_numpy(), nodes["lat"].to_numpy(), city.h3_resolution)
         nodes["city"] = slug
-        lake.write("silver", "road_nodes", nodes, predicate=pred)
+        storage.write("road_nodes", nodes, slug)
 
         lu = pd.DataFrame(acc.landuse, columns=["landuse_class", "wkb"])
         lu = gpd.GeoDataFrame(lu.drop(columns="wkb"), geometry=from_wkb(lu["wkb"].to_numpy()), crs=geo.WGS84)
         lu = _within(lu[lu.is_valid], b).assign(city=slug)
-        lake.write("silver", "landuse", lu, predicate=pred)
+        storage.write("landuse", lu, slug)
 
         bld = gpd.GeoSeries(from_wkb(np.asarray(acc.buildings, dtype=object)), crs=geo.WGS84)
         bld = bld[bld.is_valid]
@@ -214,7 +212,7 @@ def run(city_slugs: list[str] | None = None, lake: Lake | None = None) -> dict[s
             "h3_id": [h3.latlng_to_cell(p.y, p.x, city.h3_resolution) for p in cent],
             "footprint_m2": bld.to_crs(epsg=city.crs_projected).area.to_numpy(),
         })
-        lake.write("silver", "buildings", bdf, predicate=pred)
+        storage.write("buildings", bdf, slug)
 
         counts[slug] = len(poi)
         log.info("osm_silver city=%s pois=%d places=%d roads=%d junctions=%d landuse=%d buildings=%d", slug,
@@ -236,10 +234,3 @@ def _dedupe_near(poi: gpd.GeoDataFrame, epsg: int, tol_m: float) -> gpd.GeoDataF
         drop = proj.index.get_indexer(pairs["index_right"].unique())
         keep[drop] = False
     return poi[keep]
-
-
-def load(table: str, city_slug: str, lake: Lake | None = None, geo_table: bool = False):
-    lake = lake or get_lake()
-    if geo_table:
-        return lake.read_geo("silver", table, filters=[("city", "=", city_slug)])
-    return lake.read("silver", table, filters=[("city", "=", city_slug)])

@@ -17,33 +17,33 @@ def test_full_pipeline(env):
     (env / "config/model.yaml").write_text(yaml.safe_dump(mc))
     _reset_caches()
 
-    from geomlab.features import build, families, naming
-    from geomlab.lakehouse import get_lake
+    from geomlab.data import storage
+    from geomlab.data.clean import gee, hcp, names
+    from geomlab.data.features import build, families, quality
+    from geomlab.data.load import warehouse
     from geomlab.ml import scoring, train
-    from geomlab.quality import checks
 
-    lake = get_lake()
-    synthetic.write_city(lake)
-    build.ensure_gee(synthetic.CITY, lake)
-    build.ensure_hcp(synthetic.CITY, lake)
-    families.run(synthetic.CITY, lake)
-    assert naming.run(synthetic.CITY, lake) == len(lake.read("silver", "grid"))
-    names = lake.read("silver", "cell_names")
-    assert names["neighbourhood"].notna().mean() > 0.5 and names["landmark"].notna().any()
-    build.run_dbt("build")
-    feats = build.read_warehouse("gold_cell_features")
+    synthetic.write_city(storage.get_lake())
+    gee.run(synthetic.CITY)         # keeps the synthetic satellite table
+    hcp.run_cells(synthetic.CITY)   # no census units → null placeholder
+    families.run(synthetic.CITY)
+    assert names.run(synthetic.CITY) == len(storage.read("grid"))
+    labels = storage.read("cell_names")
+    assert labels["neighbourhood"].notna().mean() > 0.5 and labels["landmark"].notna().any()
+    warehouse.run_dbt("build", build.dbt_variables())
+    feats = warehouse.read("gold_cell_features")
     assert not [c for c in feats.columns if c.startswith("comp_")]
     assert {"ctx1_pop_cell", "ctx2_nightlight_mean", "att_school_500m", "walk_pop_10min"} <= set(feats.columns)
-    assert checks.run(feats, lake).ok
-    versions = build.publish_gold(lake)
+    assert quality.run(feats).ok
+    versions = build.publish()
     assert versions == {"cell_features": 0, "training_set": 0}
 
-    out = train.train(lake=lake)
+    out = train.train()
     assert out["champion"] in {"lightgbm", "mlp", "gnn"} and out["registered_version"] == 1
     bundle = train.load_champion()
     assert bundle.model_version.startswith("geomlab-suitability:v1:")
 
-    scores, drivers = scoring.score(bundle, lake.read("gold", "cell_features"), lake.read("gold", "training_set"))
+    scores, drivers = scoring.score(bundle, storage.read("cell_features"), storage.read("training_set"))
     assert scores["final_score"].between(0, 1).all()
     assert (scores["final_score"] <= scores["suitability"] + 1e-9).all()  # penalty only lowers
     assert scores.groupby("business_type")["rank"].min().eq(1).all()

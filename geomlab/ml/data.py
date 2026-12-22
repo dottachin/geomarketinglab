@@ -14,8 +14,8 @@ import numpy as np
 import pandas as pd
 
 from geomlab.config import business_type_index
-from geomlab.features.dictionary import model_feature_columns
-from geomlab.lakehouse import Lake, get_lake
+from geomlab.data import storage
+from geomlab.data.features.dictionary import model_feature_columns
 
 
 @dataclass
@@ -90,15 +90,12 @@ class Preprocessor:
         return ((self._log(Xi) - self.mean_) / self.std_).astype(np.float32)
 
 
-def load_gold(lake: Lake | None = None, version: dict[str, int] | None = None,
+def load_gold(version: dict[str, int] | None = None,
               cities: list[str] | None = None) -> tuple[CellData, pd.DataFrame, dict[str, int]]:
     """Read gold.cell_features + gold.training_set (optionally at pinned Delta versions)."""
-    lake = lake or get_lake()
     version = version or {}
-    flt = [("city", "in", cities)] if cities else None
-    cells = lake.read("gold", "cell_features", version=version.get("cell_features"), filters=flt)
-    rows = lake.read("gold", "training_set", version=version.get("training_set"), filters=flt)
-    used = {"cell_features": version.get("cell_features", lake.version("gold", "cell_features")),
-            "training_set": version.get("training_set", lake.version("gold", "training_set"))}
+    used = {name: version.get(name, storage.version(name)) for name in ("cell_features", "training_set")}
+    cells = storage.read("cell_features", cities, version=used["cell_features"])
+    rows = storage.read("training_set", cities, version=used["training_set"])
     rows = rows[rows["business_type"].isin(business_type_index())].reset_index(drop=True)
     return CellData.from_frame(cells), rows, used

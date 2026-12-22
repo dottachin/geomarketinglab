@@ -16,32 +16,33 @@ def build_features():
 
     @task(max_active_tis_per_dag=1)
     def silver_city(city: str) -> str:
-        from geomlab.features import build
+        from geomlab.data.features import build
 
-        build.build_silver(city)
+        build.build_city(city)
         return city
 
     @task
     def dbt_build(_done: list[str]) -> None:
-        from geomlab.features import build
+        from geomlab.data.features import build
+        from geomlab.data.load import warehouse
 
-        build.run_dbt("build")
+        warehouse.run_dbt("build", build.dbt_variables())
 
     @task
     def quality_gate() -> dict:
-        from geomlab.features import build
-        from geomlab.quality import checks
+        from geomlab.data.features import quality
+        from geomlab.data.load import warehouse
 
-        report = checks.run(build.read_warehouse("gold_cell_features"))
+        report = quality.run(warehouse.read("gold_cell_features"))
         if not report.ok:
             raise ValueError(f"data-quality gate failed: {report.errors}")
         return {"warnings": report.warnings, "metrics": report.metrics}
 
     @task(outlets=[GOLD])
     def publish(_q: dict) -> dict:
-        from geomlab.features import build
+        from geomlab.data.features import build
 
-        return build.publish_gold()
+        return build.publish()
 
     done = silver_city.expand(city=city_list())
     publish(dbt_build(done) >> quality_gate())

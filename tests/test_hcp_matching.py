@@ -2,7 +2,7 @@ import geopandas as gpd
 import pandas as pd
 from shapely.geometry import box
 
-from geomlab.features.hcp_silver import leaf_key, match_units
+from geomlab.data.clean.hcp import leaf_key, match_units
 
 
 def test_leaf_key_handles_osm_and_hcp_spellings():

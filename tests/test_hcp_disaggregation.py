@@ -4,7 +4,7 @@ import pandas as pd
 from shapely.geometry import box
 
 from geomlab import geo
-from geomlab.features.hcp_silver import disaggregate
+from geomlab.data.clean.hcp import disaggregate
 
 
 def _grid():
